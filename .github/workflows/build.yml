@@ -59,7 +59,6 @@ jobs:
             -d CONFIG_KSU_SUSFS
           make -j2 $ARGS olddefconfig
           
-          # 仅编译到 Image.gz-dtb 即可结束，跳过无需打包且依赖 python2 的 dtbo.img
           make -j3 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe" Image.gz-dtb || \
             make -j1 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe" Image.gz-dtb
 
@@ -68,7 +67,15 @@ jobs:
           GH="github.com"
           git clone --depth=1 "https://${GH}/osm0sis/AnyKernel3.git" ak3
           rm -rf ak3/ramdisk/* ak3/patch/* ak3/modules/*
-          cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          
+          if [ -f "out/arch/arm64/boot/Image.gz" ]; then
+            cp out/arch/arm64/boot/Image.gz ak3/
+          elif [ -f "out/arch/arm64/boot/Image" ]; then
+            cp out/arch/arm64/boot/Image ak3/
+          else
+            exit 1
+          fi
+
           sed -i 's/kernel\.string=.*/kernel.string=SukiSU-Nova-LeviMarvin-alioth/' ak3/anykernel.sh
           sed -i 's/do\.devicecheck=.*/do.devicecheck=1/' ak3/anykernel.sh
           sed -i 's/device\.name1=.*/device.name1=alioth/' ak3/anykernel.sh
