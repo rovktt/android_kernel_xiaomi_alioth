@@ -44,15 +44,22 @@ jobs:
           elif [ -f "arch/arm64/configs/vendor/alioth_defconfig" ]; then
             make -j2 $ARGS vendor/alioth_defconfig
           elif [ -f "arch/arm64/configs/vendor/kona-perf_defconfig" ] && [ -f "arch/arm64/configs/vendor/xiaomi/alioth.config" ]; then
+            make -j2 $ARGS vendor/kona-perf_defconfig vendor/xiaomi/sm8250-common.config vendor/xiaomi/alioth.config 2>/dev/null || \
             make -j2 $ARGS vendor/kona-perf_defconfig vendor/xiaomi/alioth.config
           else
             ls -la arch/arm64/configs/ arch/arm64/configs/vendor/ || true
             exit 1
           fi
 
-          # 开启 KSU、KPM 以及屏幕背光驱动（解决 backlight_device_register 链接报错），关闭 SUSFS
-          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPM -e CONFIG_BACKLIGHT_CLASS_DEVICE -d CONFIG_KSU_SUSFS
+          # 同时开启父级开关 CONFIG_BACKLIGHT_LCD_SUPPORT 防止 olddefconfig 自动重置背光驱动
+          ./scripts/config --file out/.config \
+            -e CONFIG_KSU \
+            -e CONFIG_KPM \
+            -e CONFIG_BACKLIGHT_LCD_SUPPORT \
+            -e CONFIG_BACKLIGHT_CLASS_DEVICE \
+            -d CONFIG_KSU_SUSFS
           make -j2 $ARGS olddefconfig
+          grep "CONFIG_BACKLIGHT_CLASS_DEVICE" out/.config
           
           make -j3 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe" || \
             make -j1 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe"
