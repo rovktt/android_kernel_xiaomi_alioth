@@ -1,0 +1,94 @@
+name: Build K40 SukiSU-Nova Kernel (LeviMarvin)
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ master, main, tenduo ]
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout source
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install tools
+        run: |
+          sudo apt-get update && sudo apt-get install -y \
+            git curl wget bc bison flex libssl-dev libelf-dev \
+            lz4 xz-utils zstd python3 make ninja-build clang lld llvm \
+            gcc-aarch64-linux-gnu gcc-arm-linux-gnueabi zip
+
+      - name: Setup SukiSU-Nova
+        run: |
+          # 1. 清理仓库自带的旧版 KernelSU 10731 目录，防止与 SukiSU-Nova 冲突
+          rm -rf KernelSU drivers/kernelsu
+          
+          # 2. 拉取 SukiSU-Nova builtin 分支并关联至内核树
+          GH="github.com"
+          git clone --depth=1 -b builtin "https://${GH}/SukiSU-Nova/SukiSU-Nova.git" KernelSU
+          ln -sf "$(pwd)/KernelSU/kernel" drivers/kernelsu
+          grep -q "kernelsu" drivers/Makefile || echo "obj-\$(CONFIG_KSU) += kernelsu/" >> drivers/Makefile
+          grep -q "kernelsu" drivers/Kconfig || sed -i '/endmenu/i source "drivers/kernelsu/Kconfig"' drivers/Kconfig
+          
+          # 3. 兼容 4.19 内核的头文件与宏参数修复
+          sed -i 's|#include <linux/static_call.h>|#include <linux/jump_label.h>|g' drivers/kernelsu/kernel_includes.h
+          find drivers/kernelsu/ -name "kpm.c" -exec sed -i 's|access_ok(|access_ok(VERIFY_WRITE, |g' {} +
+          test -f "drivers/kernelsu/Kconfig" || exit 1
+
+      - name: Compile kernel
+        run: |
+          export ARCH=arm64 SUBARCH=arm64
+          ARGS="O=out ARCH=arm64 LLVM=1 LLVM_IAS=1 CROSS_COMPILE=aarch64-linux-gnu- CROSS_COMPILE_COMPAT=arm-linux-gnueabi-"
+          
+          # 自动识别仓库内的 alioth defconfig 路径
+          if [ -f "arch/arm64/configs/alioth_defconfig" ]; then
+            make -j2 $ARGS alioth_defconfig
+          elif [ -f "arch/arm64/configs/vendor/alioth_defconfig" ]; then
+            make -j2 $ARGS vendor/alioth_defconfig
+          elif [ -f "arch/arm64/configs/vendor/kona-perf_defconfig" ] && [ -f "arch/arm64/configs/vendor/xiaomi/alioth.config" ]; then
+            make -j2 $ARGS vendor/kona-perf_defconfig vendor/xiaomi/alioth.config
+          else
+            ls -la arch/arm64/configs/ arch/arm64/configs/vendor/ || true
+            exit 1
+          fi
+
+          # 开启 KSU 与 KPM，关闭缺少内核补丁的 SUSFS
+          ./scripts/config --file out/.config -e CONFIG_KSU -e CONFIG_KPM -d CONFIG_KSU_SUSFS
+          make -j2 $ARGS olddefconfig
+          
+          # 编译内核本体（失败时单线程打印精准错误）
+          make -j3 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe" || \
+            make -j1 $ARGS KCFLAGS="-Wno-default-const-init-field-unsafe -Wno-default-const-init-var-unsafe"
+
+      - name: Package AK3
+        run: |
+          GH="github.com"
+          git clone --depth=1 "https://${GH}/osm0sis/AnyKernel3.git" ak3
+          rm -rf ak3/ramdisk/* ak3/patch/* ak3/modules/*
+          
+          # 仅拷贝纯内核镜像，不覆盖 MIUI 14 原厂 dtb 与 dtbo.img
+          if [ -f "out/arch/arm64/boot/Image.gz-dtb" ]; then
+            cp out/arch/arm64/boot/Image.gz-dtb ak3/
+          elif [ -f "out/arch/arm64/boot/Image" ]; then
+            cp out/arch/arm64/boot/Image ak3/
+          else
+            exit 1
+          fi
+
+          sed -i 's/kernel\.string=.*/kernel.string=SukiSU-Nova-LeviMarvin-alioth/' ak3/anykernel.sh
+          sed -i 's/do\.devicecheck=.*/do.devicecheck=1/' ak3/anykernel.sh
+          sed -i 's/device\.name1=.*/device.name1=alioth/' ak3/anykernel.sh
+          sed -i 's/device\.name2=.*/device.name2=aliothin/' ak3/anykernel.sh
+          sed -i 's|BLOCK=.*;|BLOCK=auto;|g' ak3/anykernel.sh
+          sed -i 's|IS_SLOT_DEVICE=.*;|IS_SLOT_DEVICE=auto;|g' ak3/anykernel.sh
+          cd ak3 && zip -r9 ../alioth-sukisu-nova.zip * -x '*.git*' 'README.md' '*placeholder'
+
+      - name: Upload zip
+        uses: actions/upload-artifact@v4
+        with:
+          name: alioth-sukisu-nova-kernel
+          path: alioth-sukisu-nova.zip
